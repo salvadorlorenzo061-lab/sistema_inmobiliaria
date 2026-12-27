@@ -62,20 +62,27 @@ function Convenio() {
   }, []);
 
   useEffect(() => {
-    const montoOriginalNum = Number(monto_original || 0);
+    const saldoActualNum = Number(saldo_actual || 0);
     const cuotasNum = Number(cuotas_pactadas || 0);
-    if (montoOriginalNum > 0 && cuotasNum > 0) {
-      setMontoCuota(String(Math.ceil(montoOriginalNum / cuotasNum)));
+    if (saldoActualNum > 0 && cuotasNum > 0) {
+      setMontoCuota(String(Math.ceil(saldoActualNum / cuotasNum)));
     } else {
       setMontoCuota('');
     }
-  }, [monto_original, cuotas_pactadas]);
+  }, [saldo_actual, cuotas_pactadas]);
 
   const aplicarAlcance = (nuevoAlcance, deuda) => {
     if (!deuda) return;
     const cuotas = Number(deuda.cuotas_financiadas_pendientes || 0);
+    const capital = Number(deuda.capital_financiado_pendiente || 0);
     const enganche = Number(deuda.enganche_pendiente || 0);
-    const base = nuevoAlcance === 'cuotas' ? cuotas : nuevoAlcance === 'enganche' ? enganche : cuotas + enganche;
+    const base = nuevoAlcance === 'cuotas'
+      ? cuotas
+      : nuevoAlcance === 'enganche'
+        ? enganche
+        : nuevoAlcance === 'capital'
+          ? capital
+          : cuotas + enganche;
     setMontoOriginal(base > 0 ? base.toFixed(2) : '0.00');
     setSaldoActual(base > 0 ? base.toFixed(2) : '0.00');
   };
@@ -88,6 +95,7 @@ function Convenio() {
   const etiquetaAlcance = (alcance) => {
     if (alcance === 'cuotas') return 'Solo cuotas financiadas';
     if (alcance === 'enganche') return 'Solo enganche (capital)';
+    if (alcance === 'capital') return 'Solo capital (sin intereses)';
     return 'Total deuda (enganche + cuotas)';
   };
 
@@ -563,8 +571,16 @@ function Convenio() {
                       >
                         SOLO ENGANCHE (CAPITAL)
                       </button>
+                      <button
+                        type="button"
+                        className={`btn fw-bold ${alcanceConvenio === 'capital' ? 'btn-primary' : 'btn-outline-primary'}`}
+                        onClick={() => cambiarAlcance('capital')}
+                        disabled={Number(residenteSeleccionado.capital_financiado_pendiente || 0) <= 0}
+                      >
+                        SOLO CAPITAL (SIN INTERESES)
+                      </button>
                     </div>
-                    <small className="text-muted">El monto del convenio se recalcula según el alcance elegido.</small>
+                    <small className="text-muted">El monto elegible se recalcula según el alcance. Puede ajustar el saldo actual sin superar ese monto.</small>
                   </div>
                 )}
 
@@ -578,7 +594,15 @@ function Convenio() {
                 </div>
                 <div className="col-md-4 mb-3">
                   <label className="form-label fw-bold">Saldo Actual (Q):</label>
-                  <input type="number" className="form-control bg-light" readOnly value={saldo_actual} />
+                  <input
+                    type="number"
+                    min="0.01"
+                    max={monto_original}
+                    step="0.01"
+                    className="form-control"
+                    value={saldo_actual}
+                    onChange={(e) => setSaldoActual(e.target.value)}
+                  />
                 </div>
                 <div className="col-md-4 mb-3">
                   <label className="form-label fw-bold">Cuotas Pactadas:</label>

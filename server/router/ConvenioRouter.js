@@ -45,7 +45,8 @@ const asegurarTablaConvenios = async () => {
     const faltantes = [
         ['monto_cuotas_financiadas', 'DECIMAL(12,2) NOT NULL DEFAULT 0'],
         ['monto_enganche_pendiente', 'DECIMAL(12,2) NOT NULL DEFAULT 0'],
-        ['alcance_convenio', "VARCHAR(20) NOT NULL DEFAULT 'total'"]
+        ['alcance_convenio', "VARCHAR(20) NOT NULL DEFAULT 'total'"],
+        ['saldo_inicial', 'DECIMAL(12,2) NOT NULL DEFAULT 0']
     ].filter(([nombre]) => !existentes.has(nombre));
     for (const [nombre, definicion] of faltantes) {
         await queryAsync(`ALTER TABLE convenio_pagos ADD COLUMN ${nombre} ${definicion}`);
@@ -64,6 +65,10 @@ const obtenerDeudaElegibleConvenio = async (idContrato) => {
                 WHEN pd.tipo_concepto IN ('cuota_terreno', 'interes', 'abono_capital') THEN pd.subtotal
                 ELSE 0
             END), 0) AS pagado_plan,
+            COALESCE(SUM(CASE
+                WHEN pd.tipo_concepto IN ('cuota_terreno', 'abono_capital') THEN pd.subtotal
+                ELSE 0
+            END), 0) AS pagado_capital,
             COALESCE(SUM(CASE WHEN pd.tipo_concepto = 'enganche' THEN pd.subtotal ELSE 0 END), 0) AS enganche_pagado,
             COALESCE(COUNT(DISTINCT CASE
                 WHEN pd.tipo_concepto = 'cuota_terreno' AND COALESCE(pd.numero_cuota_afectada, 0) > 0
@@ -93,6 +98,7 @@ const obtenerDeudaElegibleConvenio = async (idContrato) => {
     const cuotasPactadas = Math.max(parseInt(contrato.cuotas_pactadas || 1, 10), 1);
     const totalPlan = calcularTotalPlanPlano(capitalFinanciado, contrato.interes_porcentaje, cuotasPactadas);
     const cuotasFinanciadasPendientes = redondear2(Math.max(totalPlan - Number(contrato.pagado_plan || 0), 0));
+    const capitalFinanciadoPendiente = redondear2(Math.max(capitalFinanciado - Number(contrato.pagado_capital || 0), 0));
     const enganchePendiente = redondear2(Math.max(enganche - Number(contrato.enganche_pagado || 0), 0));
     const totalPendienteConvenio = redondear2(cuotasFinanciadasPendientes + enganchePendiente);
     const cuotasPagadas = Math.max(Number(contrato.cuotas_pagadas || 0), 0);
@@ -103,6 +109,7 @@ const obtenerDeudaElegibleConvenio = async (idContrato) => {
         cuotas_pagadas: cuotasPagadas,
         proxima_cuota: Math.min(cuotasPagadas + 1, cuotasPactadas),
         cuotas_financiadas_pendientes: cuotasFinanciadasPendientes,
+        capital_financiado_pendiente: capitalFinanciadoPendiente,
         enganche_pendiente: enganchePendiente,
         total_pendiente_convenio: totalPendienteConvenio
     };
@@ -115,15 +122,17 @@ const normalizarEstado = (estado) => {
 };
 
 // Alcance del convenio: 'total' (enganche + cuotas financiadas), 'cuotas'
-// (solo cuotas financiadas) o 'enganche' (solo capital/enganche pendiente).
+// (solo cuotas financiadas con su interés), 'enganche' o 'capital' (sin intereses).
 // Los servicios nunca entran al convenio.
-const ALCANCES_CONVENIO = ['total', 'cuotas', 'enganche'];
+const ALCANCES_CONVENIO = ['total', 'cuotas', 'enganche', 'capital'];
 
 const calcularMontoPorAlcance = (deuda, alcance) => {
     const cuotas = Number(deuda?.cuotas_financiadas_pendientes || 0);
+    const capital = Number(deuda?.capital_financiado_pendiente || 0);
     const enganche = Number(deuda?.enganche_pendiente || 0);
     if (alcance === 'cuotas') return redondear2(cuotas);
     if (alcance === 'enganche') return redondear2(enganche);
+    if (alcance === 'capital') return redondear2(capital);
     return redondear2(cuotas + enganche);
 };
 
@@ -232,21 +241,29 @@ router.post('/crear', async (req, res) => {
         if (!Number.isInteger(idContrato) || idContrato <= 0) {
             return res.status(400).json({ message: 'Debe seleccionar un contrato valido.' });
         }
+        if (!Number.isInteger(cuotasPactadas) || cuotasPactadas <= 0) {
+            return res.status(400).json({ message: 'Las cuotas pactadas deben ser un numero entero mayor que cero.' });
+        }
 
         const deuda = await obtenerDeudaElegibleConvenio(idContrato);
         if (!deuda) {
             return res.status(400).json({ message: 'El contrato seleccionado no existe.' });
         }
         const montoOriginal = calcularMontoPorAlcance(deuda, alcance);
-        const saldoActual = montoOriginal;
-        const montoCuota = Math.ceil(montoOriginal / cuotasPactadas);
-        if (montoOriginal <= 0 || montoCuota <= 0) {
+        const saldoActual = Number(req.body?.saldo_actual ?? montoOriginal);
+        const montoCuota = Math.ceil(saldoActual / cuotasPactadas);
+        if (montoOriginal <= 0 || montoCuota <= 0 || !Number.isFinite(saldoActual) || saldoActual <= 0 || saldoActual > montoOriginal) {
             const textoAlcance = alcance === 'cuotas'
                 ? 'cuotas financiadas pendientes'
                 : alcance === 'enganche'
                     ? 'enganche pendiente'
-                    : 'cuotas financiadas ni enganche pendientes';
-            return res.status(400).json({ message: `El contrato no tiene ${textoAlcance} para convenio.` });
+                    : alcance === 'capital'
+                        ? 'capital financiado pendiente'
+                        : 'cuotas financiadas ni enganche pendientes';
+            if (montoOriginal <= 0 || montoCuota <= 0) {
+                return res.status(400).json({ message: `El contrato no tiene ${textoAlcance} para convenio.` });
+            }
+            return res.status(400).json({ message: `El saldo actual debe ser mayor que cero y no puede superar el monto elegible de Q${montoOriginal.toFixed(2)}.` });
         }
 
         const activos = await queryAsync(`
@@ -263,11 +280,11 @@ router.post('/crear', async (req, res) => {
             `
                 INSERT INTO convenio_pagos
                     (id_contrato, fecha_convenio, monto_original, saldo_actual, cuotas_pactadas, monto_cuota,
-                     fecha_inicio, observaciones, estado, monto_cuotas_financiadas, monto_enganche_pendiente, alcance_convenio)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                     fecha_inicio, observaciones, estado, monto_cuotas_financiadas, monto_enganche_pendiente, alcance_convenio, saldo_inicial)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             `,
             [idContrato, fechaConvenio, montoOriginal, saldoActual, cuotasPactadas, montoCuota,
-                fechaInicio, observaciones, estado, deuda.cuotas_financiadas_pendientes, deuda.enganche_pendiente, alcance]
+                fechaInicio, observaciones, estado, deuda.cuotas_financiadas_pendientes, deuda.enganche_pendiente, alcance, saldoActual]
         );
 
         const nuevoId = Number(insertResult?.insertId || 0);
@@ -327,7 +344,7 @@ router.put('/actualizar', async (req, res) => {
         const montoOriginal = Number(req.body?.monto_original || 0);
         const saldoActual = Number(req.body?.saldo_actual || 0);
         const cuotasPactadas = Math.max(Number(req.body?.cuotas_pactadas || 1), 1);
-        const montoCuota = Math.round(montoOriginal / cuotasPactadas);
+        const montoCuota = Math.ceil(saldoActual / cuotasPactadas);
         const fechaInicio = String(req.body?.fecha_inicio || '').trim() || null;
         const observaciones = String(req.body?.observaciones || '').trim() || null;
         const estado = normalizarEstado(req.body?.estado || 'activo');
@@ -344,6 +361,11 @@ router.put('/actualizar', async (req, res) => {
         if (!prevRows.length) {
             return res.status(404).json({ message: 'El convenio ya no existe.' });
         }
+        if (!Number.isFinite(montoOriginal) || montoOriginal <= 0
+            || !Number.isFinite(saldoActual) || saldoActual <= 0 || saldoActual > montoOriginal
+            || !Number.isInteger(cuotasPactadas) || cuotasPactadas <= 0) {
+            return res.status(400).json({ message: 'El saldo actual debe ser mayor que cero y no puede superar el monto original del convenio.' });
+        }
 
         await queryAsync(
             `
@@ -352,6 +374,7 @@ router.put('/actualizar', async (req, res) => {
                     fecha_convenio = ?,
                     monto_original = ?,
                     saldo_actual = ?,
+                    saldo_inicial = ?,
                     cuotas_pactadas = ?,
                     monto_cuota = ?,
                     fecha_inicio = ?,
@@ -359,7 +382,7 @@ router.put('/actualizar', async (req, res) => {
                     estado = ?
                 WHERE id_convenio = ?
             `,
-            [idContrato, fechaConvenio, montoOriginal, saldoActual, cuotasPactadas, montoCuota, fechaInicio, observaciones, estado, idConvenio]
+            [idContrato, fechaConvenio, montoOriginal, saldoActual, saldoActual, cuotasPactadas, montoCuota, fechaInicio, observaciones, estado, idConvenio]
         );
 
         const nowRows = await queryAsync('SELECT * FROM convenio_pagos WHERE id_convenio = ? LIMIT 1', [idConvenio]);

@@ -708,6 +708,11 @@ const Caja = () => {
         && String(contrato?.convenio_alcance || '').toLowerCase() === 'enganche'
     );
 
+    const esConvenioCapital = (contrato = datosDeuda) => (
+        Number(contrato?.id_convenio_activo || 0) > 0
+        && String(contrato?.convenio_alcance || '').toLowerCase() === 'capital'
+    );
+
     const obtenerMontoPagoConvenioEnganche = (numeroCuota, contrato = datosDeuda) => {
         const numero = Number(numeroCuota || 0);
         const montoCuota = Math.max(Number(contrato?.monto_cuota || 0), 0);
@@ -728,6 +733,9 @@ const Caja = () => {
         const numeroVisual = obtenerNumeroCuotaVisual(numeroCuotaReal);
         if (esConvenioEnganche()) {
             return `Pago de enganche ${numeroVisual ?? '-'} - ${mesEtiqueta}`;
+        }
+        if (esConvenioCapital()) {
+            return `Pago de capital ${numeroVisual ?? '-'} - ${mesEtiqueta}`;
         }
         return `Cuota ${numeroVisual ?? '-'} - ${mesEtiqueta}`;
     };
