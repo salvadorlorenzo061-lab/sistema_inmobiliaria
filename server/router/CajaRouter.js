@@ -241,12 +241,13 @@ const calcularComponentesFiscalmente = (total = 0) => {
 };
 
 const ULTIMO_CONVENIO_ACTIVO_SUBQUERY = `
-    SELECT cp.id_convenio, cp.id_contrato, cp.fecha_inicio, cp.monto_original, cp.saldo_actual, cp.cuotas_pactadas, cp.monto_cuota, cp.estado
+    SELECT cp.id_convenio, cp.id_contrato, cp.fecha_inicio, cp.monto_original, cp.saldo_actual, cp.cuotas_pactadas, cp.monto_cuota, cp.estado, cp.alcance_convenio
     FROM convenio_pagos cp
     INNER JOIN (
         SELECT id_contrato, MAX(id_convenio) AS ultimo_id_convenio
         FROM convenio_pagos
-        WHERE LOWER(COALESCE(estado, 'activo')) IN ('activo', 'pendiente', 'incumplido', 'pagado')
+        WHERE LOWER(COALESCE(estado, 'activo')) IN ('activo', 'pendiente', 'incumplido')
+           OR (LOWER(COALESCE(estado, 'activo')) = 'pagado' AND LOWER(COALESCE(alcance_convenio, 'total')) <> 'enganche')
         GROUP BY id_contrato
     ) ult ON ult.ultimo_id_convenio = cp.id_convenio
 `;
@@ -691,6 +692,7 @@ const ensureConvenioPagosTable = () => {
             monto_cuota DECIMAL(12,2) NOT NULL DEFAULT 0,
             fecha_inicio DATE NULL,
             observaciones TEXT NULL,
+            alcance_convenio VARCHAR(20) NOT NULL DEFAULT 'total',
             estado VARCHAR(20) NOT NULL DEFAULT 'activo',
             created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
             updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
@@ -702,7 +704,23 @@ const ensureConvenioPagosTable = () => {
     db.query(createTableQuery, (err) => {
         if (err) {
             console.error('Error asegurando tabla convenio_pagos:', err.message);
+            return;
         }
+
+        db.query("SHOW COLUMNS FROM convenio_pagos LIKE 'alcance_convenio'", (columnErr, rows) => {
+            if (columnErr) {
+                console.error('Error verificando alcance del convenio:', columnErr.message);
+                return;
+            }
+            if (rows && rows.length > 0) return;
+
+            db.query(
+                "ALTER TABLE convenio_pagos ADD COLUMN alcance_convenio VARCHAR(20) NOT NULL DEFAULT 'total'",
+                (alterErr) => {
+                    if (alterErr) console.error('Error agregando alcance del convenio:', alterErr.message);
+                }
+            );
+        });
     });
 };
 
@@ -911,6 +929,7 @@ router.get("/residentes-pendientes", (req, res) => {
             conv.id_convenio AS id_convenio_activo,
             conv.fecha_inicio AS convenio_fecha_inicio,
             conv.estado AS convenio_estado,
+            conv.alcance_convenio AS convenio_alcance,
             c.id_proyecto,
             COALESCE(c.id_empresa_marca, r.id_empresa) AS id_empresa_facturacion,
             ${permisoSelect} AS permiso_cobro_usuario,
@@ -1048,6 +1067,7 @@ router.get("/buscar-residente", (req, res) => {
             conv.id_convenio AS id_convenio_activo,
             conv.fecha_inicio AS convenio_fecha_inicio,
             conv.estado AS convenio_estado,
+            conv.alcance_convenio AS convenio_alcance,
             c.id_proyecto,
             COALESCE(c.id_empresa_marca, r.id_empresa) AS id_empresa_facturacion,
             ${permisoSelect} AS permiso_cobro_usuario,
@@ -1120,6 +1140,7 @@ router.get("/meses-pendientes", (req, res) => {
     db.query(`
         SELECT
             conv.id_convenio AS id_convenio_activo,
+            conv.alcance_convenio AS convenio_alcance,
             COALESCE(conv.fecha_inicio, c.fecha_compra) AS fecha_compra,
             c.fecha_fin,
             c.fecha_firma,
@@ -1130,6 +1151,7 @@ router.get("/meses-pendientes", (req, res) => {
             COALESCE(conv.cuotas_pactadas, c.cuotas_pactadas) AS cuotas_pactadas,
             COALESCE(conv.cuotas_pactadas, c.plazo_meses, c.cuotas_pactadas) AS plazo_meses,
             CASE
+                WHEN LOWER(COALESCE(conv.alcance_convenio, 'total')) = 'enganche' THEN COALESCE(conv.saldo_actual, 0)
                 WHEN conv.id_convenio IS NOT NULL THEN GREATEST(
                     COALESCE(conv.saldo_actual, 0),
                     COALESCE(c.saldo_pendiente, 0)
@@ -1155,12 +1177,13 @@ router.get("/meses-pendientes", (req, res) => {
             ), 0) AS enganche_pagado
         FROM contratos_residentes c
         LEFT JOIN (
-            SELECT cp.id_convenio, cp.id_contrato, cp.fecha_inicio, cp.saldo_actual, cp.cuotas_pactadas, cp.monto_cuota
+            SELECT cp.id_convenio, cp.id_contrato, cp.fecha_inicio, cp.saldo_actual, cp.cuotas_pactadas, cp.monto_cuota, cp.alcance_convenio
             FROM convenio_pagos cp
             INNER JOIN (
                 SELECT id_contrato, MAX(id_convenio) AS ultimo_id_convenio
                 FROM convenio_pagos
-                WHERE LOWER(COALESCE(estado, 'activo')) IN ('activo', 'pendiente', 'incumplido', 'pagado')
+                WHERE LOWER(COALESCE(estado, 'activo')) IN ('activo', 'pendiente', 'incumplido')
+                   OR (LOWER(COALESCE(estado, 'activo')) = 'pagado' AND LOWER(COALESCE(alcance_convenio, 'total')) <> 'enganche')
                 GROUP BY id_contrato
             ) ult ON ult.ultimo_id_convenio = cp.id_convenio
         ) conv ON conv.id_contrato = c.id_contrato
@@ -1584,6 +1607,8 @@ router.get("/meses-pendientes", (req, res) => {
                     meses_detalle: mesesPendientesDetalle,
                     meses_pagados: mesesPagadosOrdenados,
                     modalidad_pago: contratoResult[0].modalidad_pago || 'financiado',
+                    id_convenio_activo: contratoResult[0].id_convenio_activo || null,
+                    convenio_alcance: contratoResult[0].convenio_alcance || null,
                     total_cuotas: totalCuotasContrato,
                     cuotas_pagadas: cuotasPagadasContrato,
                     cuotas_pendientes: cuotasPendientesContrato,
@@ -2283,17 +2308,19 @@ router.post("/procesar-pago", bloquearCobroSiExisteMora, (req, res) => {
                     COALESCE(conv.monto_cuota, c.monto_cuota) AS monto_cuota,
                     c.interes_porcentaje,
                     conv.id_convenio AS id_convenio_activo,
+                    conv.alcance_convenio AS convenio_alcance,
                     c.id_proyecto,
                     COALESCE(c.id_empresa_marca, r.id_empresa) AS id_empresa_facturacion
                 FROM contratos_residentes c
                 LEFT JOIN residentes r ON r.id_residente = c.id_residente
                 LEFT JOIN (
-                    SELECT cp.id_convenio, cp.id_contrato, cp.fecha_inicio, cp.monto_original, cp.saldo_actual, cp.cuotas_pactadas, cp.monto_cuota
+                    SELECT cp.id_convenio, cp.id_contrato, cp.fecha_inicio, cp.monto_original, cp.saldo_actual, cp.cuotas_pactadas, cp.monto_cuota, cp.alcance_convenio
                     FROM convenio_pagos cp
                     INNER JOIN (
                         SELECT id_contrato, MAX(id_convenio) AS ultimo_id_convenio
                         FROM convenio_pagos
-                        WHERE LOWER(COALESCE(estado, 'activo')) IN ('activo', 'pendiente', 'incumplido', 'pagado')
+                        WHERE LOWER(COALESCE(estado, 'activo')) IN ('activo', 'pendiente', 'incumplido')
+                           OR (LOWER(COALESCE(estado, 'activo')) = 'pagado' AND LOWER(COALESCE(alcance_convenio, 'total')) <> 'enganche')
                         GROUP BY id_contrato
                     ) ult ON ult.ultimo_id_convenio = cp.id_convenio
                 ) conv ON conv.id_contrato = c.id_contrato
@@ -2500,9 +2527,12 @@ router.post("/procesar-pago", bloquearCobroSiExisteMora, (req, res) => {
             // El enganche (cuota 0) es un cargo aparte y debe respetar la referencia contractual
             // de inicio de pagos. Si el contrato define mes/año de inicio, ese es el origen de verdad;
             // si no viene definido, usamos la fecha de compra/firma como respaldo.
-            const mesEngancheContrato = (usaCuotaCeroEngancheContrato && fechaInicioContrato)
-                ? etiquetaMesDesdeFecha(new Date(fechaInicioContrato.getFullYear(), fechaInicioContrato.getMonth(), 1))
-                : primerMesSeleccionado;
+            const esConvenioEngancheContrato = String(saldoRows[0]?.convenio_alcance || '').toLowerCase() === 'enganche';
+            const mesEngancheContrato = esConvenioEngancheContrato
+                ? (mesesAProcesar[0] || primerMesSeleccionado)
+                : ((usaCuotaCeroEngancheContrato && fechaInicioContrato)
+                    ? etiquetaMesDesdeFecha(new Date(fechaInicioContrato.getFullYear(), fechaInicioContrato.getMonth(), 1))
+                    : primerMesSeleccionado);
             const mesesTerrenoProcesar = montoTerrenoTotal > 0 ? [...mesesAProcesar] : [];
 
             if (montoTerrenoTotal > 0 && !mesesTerrenoProcesar.length) {
@@ -2572,6 +2602,11 @@ router.post("/procesar-pago", bloquearCobroSiExisteMora, (req, res) => {
             };
 
             if (montoTerrenoTotal > 0) {
+                if (String(saldoRows[0]?.convenio_alcance || '').toLowerCase() === 'enganche') {
+                    return db.rollback(() => res.status(409).send(
+                        'Los pagos de este convenio de enganche deben registrarse como abonos al enganche.'
+                    ));
+                }
                 if (enganchePendienteContrato > 0.009) {
                     return db.rollback(() => res.status(409).send(
                         'Debe pagar completamente el enganche (Cuota 0) antes de cobrar cuotas financiadas.'
@@ -3470,12 +3505,8 @@ router.post("/procesar-pago", bloquearCobroSiExisteMora, (req, res) => {
                                             };
 
                                             const sincronizarConvenio = (descuentoCapital, callbackSync) => {
-                                                if (!Number.isFinite(descuentoCapital) || descuentoCapital <= 0) {
-                                                    return callbackSync();
-                                                }
-
                                                 const sqlConvenioActivo = `
-                                                    SELECT id_convenio, saldo_actual, estado
+                                                    SELECT id_convenio, saldo_actual, estado, alcance_convenio
                                                     FROM convenio_pagos
                                                     WHERE id_contrato = ?
                                                       AND LOWER(COALESCE(estado, 'activo')) IN ('activo', 'pendiente', 'incumplido', 'pagado')
@@ -3496,8 +3527,15 @@ router.post("/procesar-pago", bloquearCobroSiExisteMora, (req, res) => {
                                                     }
 
                                                     const convenio = convRows[0];
+                                                    const alcanceConvenio = String(convenio.alcance_convenio || 'total').toLowerCase();
+                                                    const descuentoConvenio = alcanceConvenio === 'enganche'
+                                                        ? montoEngancheTotal
+                                                        : (Number.isFinite(descuentoCapital) ? descuentoCapital : 0);
+                                                    if (descuentoConvenio <= 0) {
+                                                        return callbackSync();
+                                                    }
                                                     const saldoActualConvenio = Number(convenio.saldo_actual || 0);
-                                                    const nuevoSaldoConvenio = Math.max(saldoActualConvenio - descuentoCapital, 0);
+                                                    const nuevoSaldoConvenio = Math.max(saldoActualConvenio - descuentoConvenio, 0);
                                                     const estadoConvenioActual = String(convenio.estado || 'pendiente').toLowerCase();
                                                     const nuevoEstadoConvenio = nuevoSaldoConvenio <= 0
                                                         ? 'pagado'

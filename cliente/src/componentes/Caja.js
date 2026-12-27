@@ -703,6 +703,21 @@ const Caja = () => {
         return nombres.findIndex((nombre) => nombre === objetivo);
     };
 
+    const esConvenioEnganche = (contrato = datosDeuda) => (
+        Number(contrato?.id_convenio_activo || 0) > 0
+        && String(contrato?.convenio_alcance || '').toLowerCase() === 'enganche'
+    );
+
+    const obtenerMontoPagoConvenioEnganche = (numeroCuota, contrato = datosDeuda) => {
+        const numero = Number(numeroCuota || 0);
+        const montoCuota = Math.max(Number(contrato?.monto_cuota || 0), 0);
+        const montoConvenio = Math.max(Number(contrato?.monto_total_original || 0), 0);
+        if (!Number.isInteger(numero) || numero <= 0 || montoCuota <= 0 || montoConvenio <= 0) {
+            return 0;
+        }
+        return redondear2(Math.min(montoCuota, Math.max(montoConvenio - ((numero - 1) * montoCuota), 0)));
+    };
+
     const getEtiquetaCuotaMes = (mesEtiqueta = '', numeroCuotaReal = null, enganchePendienteValor = null, mesesBase = null, mesEngancheBase = null) => {
         const cuotaRealNumero = Number(numeroCuotaReal || 0);
         const esEnganche = esMesEngancheVisual(mesEtiqueta, enganchePendienteValor, mesesBase, mesEngancheBase, cuotaRealNumero);
@@ -711,6 +726,9 @@ const Caja = () => {
         }
 
         const numeroVisual = obtenerNumeroCuotaVisual(numeroCuotaReal);
+        if (esConvenioEnganche()) {
+            return `Pago de enganche ${numeroVisual ?? '-'} - ${mesEtiqueta}`;
+        }
         return `Cuota ${numeroVisual ?? '-'} - ${mesEtiqueta}`;
     };
 
@@ -950,6 +968,7 @@ const Caja = () => {
             .reduce((sum, s) => sum + parseFloat(s.costo_servicio || 0), 0);
 
         const enganchePendienteContrato = Math.max(Number(residenteActual?.enganche_pendiente || 0), 0);
+        const esConvenioEngancheActual = esConvenioEnganche(residenteActual);
         const abonoManualBase = engancheOverride == null
             ? parseFloat(montoEngancheSeleccionado || 0)
             : parseFloat(engancheOverride || 0);
@@ -979,6 +998,24 @@ const Caja = () => {
 
         const mesesOrdenados = [...(meses || [])]
             .sort((a, b) => (mesesPendientes.indexOf(a) - mesesPendientes.indexOf(b)));
+        if (esConvenioEngancheActual) {
+            const montoCuotasConvenio = mesesOrdenados.reduce((sum, mes) => (
+                sum + obtenerMontoPagoConvenioEnganche(obtenerNumeroCuotaMes(mes), residenteActual)
+            ), 0);
+            const engancheConvenioAplicado = redondear2(Math.min(montoCuotasConvenio, enganchePendienteContrato));
+            const totalConvenio = engancheConvenioAplicado + abonoCapitalManualAplicado + serviciosTotal;
+
+            setMontoTerrenoSeleccionado(0);
+            setMontoEngancheContratoAplicado(engancheConvenioAplicado);
+            setMontoEngancheSeleccionado(abonoCapitalManualAplicado);
+            setMontoServiciosSeleccionado(serviciosTotal);
+            setMontoCargosExtraSeleccionado(costoCargosExtra);
+            setMontoInteresSeleccionado(0);
+            setMontoTotalSeleccionado(totalConvenio);
+            setMontoAPagar(String(totalConvenio.toFixed(2)));
+            return;
+        }
+
         // Mes de la cuota 0: viene del contrato (mes de compra/firma), no del primer mes marcado.
         const mesEngancheBase = mesEngancheOverride == null ? mesEngancheContrato : mesEngancheOverride;
         const primerMesConEnganche = enganchePendienteContrato > 0
@@ -1135,6 +1172,9 @@ const Caja = () => {
                 }
             });
             const mesEngancheApi = String(res?.data?.mes_enganche || '').trim();
+            const convenioAlcanceApi = String(res?.data?.convenio_alcance || residenteActualizado?.convenio_alcance || '').toLowerCase();
+            const esConvenioEngancheApi = Number(res?.data?.id_convenio_activo || residenteActualizado?.id_convenio_activo || 0) > 0
+                && convenioAlcanceApi === 'enganche';
             const mesInicioPagosApi = Number(res?.data?.mes_inicio_pagos ?? residenteActualizado?.mes_inicio_pagos ?? 0);
             const anioInicioPagosApi = Number(res?.data?.anio_inicio_pagos ?? residenteActualizado?.anio_inicio_pagos ?? 0);
             const enganchePendienteApi = Math.max(
@@ -1159,6 +1199,8 @@ const Caja = () => {
                 cuotas_pagadas: Number(res?.data?.cuotas_pagadas || 0),
                 cuotas_pendientes: Number(res?.data?.cuotas_pendientes || 0),
                 enganche_pendiente: enganchePendienteApi,
+                id_convenio_activo: res?.data?.id_convenio_activo ?? residenteActualizado?.id_convenio_activo ?? null,
+                convenio_alcance: convenioAlcanceApi || null,
                 enganche: Math.max(Number(residenteActualizado?.enganche ?? res?.data?.enganche ?? 0), 0)
             }));
             
@@ -1178,7 +1220,7 @@ const Caja = () => {
                 || Boolean(mesEngancheVisible)
                 || mesInicioPagosApi > 0
                 || Number(residenteActualizado?.enganche || 0) > 0
-            );
+            ) && !esConvenioEngancheApi;
             const mesesASeleccionar = (debePriorizarEnganche || esPrefillCargoExtra) ? [] : (meses.length > 0 ? [meses[0]] : []);
             setMesesSeleccionados(mesesASeleccionar);
             
@@ -1188,7 +1230,7 @@ const Caja = () => {
                 setMesPagado('');
             }
             setMontoEngancheContratoSeleccionado(engancheInicial);
-            const opcionEnganche = engancheInicial > 0
+            const opcionEnganche = engancheInicial > 0 && !esConvenioEngancheApi
                 ? [{ value: '0', mes: mesEngancheVisible || mesEngancheApi || '', label: 'Enganche / Cuota 0' }]
                 : [];
             const opcionCargoExtra = esPrefillCargoExtra
@@ -1199,7 +1241,9 @@ const Caja = () => {
                 return {
                     value: getValorCuotaMes(mes, numeroCuotaReal, engancheInicial, mesesOrdenados, mesEngancheApi),
                     mes,
-                    label: esPagoContado
+                    label: esConvenioEngancheApi
+                        ? `Pago de enganche ${numeroCuotaReal} - ${mes}`
+                        : esPagoContado
                         ? `Pago total / al contado - ${mes}`
                         : getEtiquetaCuotaMes(mes, numeroCuotaReal, engancheInicial, mesesOrdenados, mesEngancheApi)
                 };
@@ -1382,7 +1426,7 @@ const Caja = () => {
     };
 
     const toggleMesSeleccionado = (mes) => {
-        if (Number(datosDeuda?.enganche_pendiente || 0) > 0.009) {
+        if (Number(datosDeuda?.enganche_pendiente || 0) > 0.009 && !esConvenioEnganche()) {
             mostrarToast('Debe pagar completamente el Enganche / Cuota 0 antes de seleccionar cuotas financiadas.', 'warning');
             return;
         }
@@ -2079,7 +2123,7 @@ const Caja = () => {
         Math.max(parseFloat(montoEngancheContratoSeleccionado || 0), 0),
         Math.max(parseFloat(montoEngancheContratoAplicado || 0), 0)
     );
-    const tieneCuotaCeroPendiente = enganchePendiente > 0;
+    const tieneCuotaCeroPendiente = enganchePendienteContrato > 0 && !esConvenioEnganche();
     const porcentajeInteresContrato = planFinancieroContrato.interesPorcentaje;
     const interesCalculadoContrato = planFinancieroContrato.interesTotalContrato;
     const cuotaInicioFinanciadaVista = 1;
@@ -2129,6 +2173,8 @@ const Caja = () => {
                 Math.min(parseFloat(montoEngancheContratoSeleccionado || enganchePendiente || 0), enganchePendiente),
                 0
             );
+        } else if (esConvenioEnganche()) {
+            cuotaFinanciada = obtenerMontoPagoConvenioEnganche(obtenerNumeroCuotaRealMesVista(mesEtiqueta));
         } else {
             const numeroCuota = obtenerNumeroCuotaMesVista(mesEtiqueta);
             const indicePendiente = (mesesPendientes || []).indexOf(mesEtiqueta);
@@ -2697,7 +2743,9 @@ const Caja = () => {
 
                                     {/* Selección de meses pendientes como lista de items */}
                                     {!esUsuarioJuridico && <div className="mb-4">
-                                        <label className="form-label fw-bold">📅 Cuotas financiadas (seleccione cuáles paga el cliente):</label>
+                                        <label className="form-label fw-bold">
+                                            📅 {esConvenioEnganche() ? 'Pagos del convenio de enganche:' : 'Cuotas financiadas (seleccione cuáles paga el cliente):'}
+                                        </label>
                                         {esUsuarioGestorCobros && moraPendienteTotalVista > 0 && (
                                             <div className="alert alert-warning border-warning fw-bold mb-3">
                                                 ⚠️ Existe mora pendiente por <strong>Q{moraPendienteTotalVista.toFixed(2)}</strong>.

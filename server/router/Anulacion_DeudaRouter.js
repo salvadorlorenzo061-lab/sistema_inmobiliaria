@@ -861,12 +861,15 @@ router.post('/anular-por-correlativo', (req, res) => {
                 };
 
                 const restaurarConvenio = (callbackRestore) => {
-                    if (!Number.isFinite(capitalRestaurar) || capitalRestaurar <= 0) {
+                    if (
+                        (!Number.isFinite(capitalRestaurar) || capitalRestaurar <= 0)
+                        && (!Number.isFinite(principalEnganche) || principalEnganche <= 0)
+                    ) {
                         return callbackRestore();
                     }
 
                     const sqlConvenioActivo = `
-                        SELECT id_convenio, monto_original, saldo_actual, estado
+                        SELECT id_convenio, monto_original, saldo_actual, estado, alcance_convenio
                         FROM convenio_pagos
                         WHERE id_contrato = ?
                           AND LOWER(COALESCE(estado, 'activo')) IN ('activo', 'pendiente', 'pagado', 'cumplido', 'incumplido')
@@ -887,11 +890,18 @@ router.post('/anular-por-correlativo', (req, res) => {
                         }
 
                         const convenio = convRows[0];
+                        const alcanceConvenio = String(convenio.alcance_convenio || 'total').toLowerCase();
+                        const montoRestaurarConvenio = alcanceConvenio === 'enganche'
+                            ? principalEnganche
+                            : capitalRestaurar;
+                        if (!Number.isFinite(montoRestaurarConvenio) || montoRestaurarConvenio <= 0) {
+                            return callbackRestore();
+                        }
                         const montoOriginalConvenio = Number(convenio.monto_original || 0);
                         const saldoActualConvenio = Number(convenio.saldo_actual || 0);
                         const saldoRestaurado = Math.min(
-                            saldoActualConvenio + capitalRestaurar,
-                            montoOriginalConvenio > 0 ? montoOriginalConvenio : saldoActualConvenio + capitalRestaurar
+                            saldoActualConvenio + montoRestaurarConvenio,
+                            montoOriginalConvenio > 0 ? montoOriginalConvenio : saldoActualConvenio + montoRestaurarConvenio
                         );
                         const estadoRestaurado = saldoRestaurado > 0 ? 'activo' : String(convenio.estado || 'activo');
 
