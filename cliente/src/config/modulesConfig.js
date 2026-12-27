@@ -15,6 +15,7 @@ import Servicios from '../componentes/Servicios';
 import Servicio from '../componentes/Servicio/Servicio';
 import Roles from '../componentes/Roles';
 import PagosExtraordinarios from '../componentes/PagosExtraordinarios';
+import CobrosAsignados from '../componentes/CobrosAsignados';
 import Pagos from '../componentes/Pagos';
 import PagosDetalle from '../componentes/Pagos_detalle';
 import EstadoCuenta from '../componentes/Estado_Cuenta';
@@ -139,6 +140,14 @@ export const modulesConfig = [
     icon: '⚠️',
     path: '/pagos_extraordinarios',
     component: PagosExtraordinarios,
+    category: 'Caja'
+  },
+  {
+    id: 'cobros_asignados',
+    label: 'Cobros Asignados',
+    icon: '🧾',
+    path: '/cobros_asignados',
+    component: CobrosAsignados,
     category: 'Caja'
   },
   {

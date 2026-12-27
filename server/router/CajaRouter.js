@@ -2052,8 +2052,13 @@ router.post("/procesar-pago", bloquearCobroSiExisteMora, (req, res) => {
     const { 
         id_residente, id_contrato, id_tipo_contrato, id_usuario,
         monto_pagar, monto_terreno_pagar, monto_enganche_pagar, monto_abono_capital, monto_interes, monto_mora, metodo_pago, no_referencia, banco_pago, fecha_operacion, boleta_referencia, observaciones,
-        mes_pagado, meses_pagados, numero_cuota, servicios_pagados, moras_aplicadas, moras_exoneradas, rol_cobro
+        mes_pagado, meses_pagados, numero_cuota, servicios_pagados, moras_aplicadas, moras_exoneradas, rol_cobro,
+        id_cobro_asignado
     } = req.body;
+    const idCobroAsignado = Number(id_cobro_asignado || 0);
+    if (id_cobro_asignado != null && id_cobro_asignado !== '' && (!Number.isInteger(idCobroAsignado) || idCobroAsignado <= 0)) {
+        return res.status(400).send('El cobro asignado enviado a Caja no es válido.');
+    }
 
     // Normalizar etiquetas de mes preservando el año enviado por la UI.
     // Si llega un mes sin año (dato legacy), se mantiene para no inventar años incorrectos.
@@ -3181,6 +3186,7 @@ router.post("/procesar-pago", bloquearCobroSiExisteMora, (req, res) => {
                                     (err) => {
                                         if (err) return db.rollback(() => res.status(500).send("Error en pagos_detalle: " + err.message));
 
+                                        let cobroAsignadoConfirmadoEnCaja = false;
                                         const finalizarCommit = () => {
                                             db.commit((err) => {
                                                 if (err) return db.rollback(() => res.status(500).send("Error al confirmar base de datos."));
@@ -3438,6 +3444,8 @@ router.post("/procesar-pago", bloquearCobroSiExisteMora, (req, res) => {
                                                         enganche_pendiente_restante: redondear2(Math.max(enganchePendienteContrato - montoEngancheTotal, 0)),
                                                         no_referencia: correlativoFinal,
                                                         id_pago: lastIdPago,
+                                                        id_cobro_asignado: idCobroAsignado || null,
+                                                        cobro_asignado_confirmado: cobroAsignadoConfirmadoEnCaja,
                                                         id_resolucion_usada: idResolucionUsada,
                                                         id_asignacion_correlativo: correlativoMeta?.id_asignacion || null,
                                                         origen_correlativo: correlativoMeta?.origen || null,
@@ -3644,7 +3652,45 @@ router.post("/procesar-pago", bloquearCobroSiExisteMora, (req, res) => {
                                                 'COALESCE(c.monto_total, 0) - COALESCE(c.enganche, 0)',
                                                 'c.interes_porcentaje', 'COALESCE(c.cuotas_pactadas, c.plazo_meses, 1)', 'c.monto_cuota'
                                             );
-                                            const finalizarConConvenio = () => sincronizarConvenio(descuentoCapital, () => sincronizarCuotasContrato(finalizarCommit));
+                                            const confirmarCobroAsignadoEnCaja = (callbackConfirmacion) => {
+                                                if (!idCobroAsignado) return callbackConfirmacion();
+
+                                                const fechaMesAplicacion = parsearEtiquetaMes(mesesAProcesar[0] || '');
+                                                if (!(fechaMesAplicacion instanceof Date) || Number.isNaN(fechaMesAplicacion.getTime())) {
+                                                    return callbackConfirmacion();
+                                                }
+                                                const fechaAplicacion = `${fechaMesAplicacion.getFullYear()}-${String(fechaMesAplicacion.getMonth() + 1).padStart(2, '0')}-01`;
+                                                db.query(`
+                                                    UPDATE cobros_asignados
+                                                    SET estado = 'pagado',
+                                                        fecha_cobrado = NOW(),
+                                                        id_pago = ?,
+                                                        confirmado_en = 'caja',
+                                                        id_usuario_confirmacion = ?
+                                                    WHERE id_cobro_asignado = ?
+                                                      AND id_contrato = ?
+                                                      AND fecha_aplicacion = ?
+                                                      AND ROUND(monto, 2) = ROUND(?, 2)
+                                                      AND LOWER(COALESCE(estado, 'activo')) = 'activo'
+                                                `, [
+                                                    lastIdPago,
+                                                    Number(id_usuario || 0) || null,
+                                                    idCobroAsignado,
+                                                    Number(id_contrato),
+                                                    fechaAplicacion,
+                                                    totalTransaccion
+                                                ], (asignadoErr, resultadoAsignado) => {
+                                                    if (asignadoErr) {
+                                                        return db.rollback(() => res.status(500).send('No se pudo sincronizar el cobro asignado con el recibo de Caja: ' + asignadoErr.message));
+                                                    }
+                                                    cobroAsignadoConfirmadoEnCaja = Number(resultadoAsignado?.affectedRows || 0) === 1;
+                                                    return callbackConfirmacion();
+                                                });
+                                            };
+                                            const finalizarConConvenio = () => sincronizarConvenio(
+                                                descuentoCapital,
+                                                () => sincronizarCuotasContrato(() => confirmarCobroAsignadoEnCaja(finalizarCommit))
+                                            );
 
                                             if (descuentoCapital > 0) {
                                                 const sqlRestar = `

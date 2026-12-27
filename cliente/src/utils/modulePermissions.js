@@ -19,6 +19,7 @@ export const MODULOS_PERMISOS = [
   { id: 'convenio', label: 'Convenio de Pagos', aliases: ['convenio', 'convenio pagos'] },
   { id: 'anulacion_deuda', label: 'Anular Cobro', aliases: ['anulacion deuda', 'anulacion de deuda'] },
   { id: 'pagos_extraordinarios', label: 'Cobros Extra' },
+  { id: 'cobros_asignados', label: 'Cobros Asignados', aliases: ['cobro asignado', 'cobros asignados'] },
   { id: 'pagos', label: 'Pagos' },
   { id: 'pagos_detalle', label: 'Detalle Pagos', aliases: ['detalle pagos'] },
   { id: 'dashboard_financiero', label: 'Dashboard Financiero', aliases: ['dashboard', 'reportes financieros'] },

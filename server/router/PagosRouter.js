@@ -13,6 +13,7 @@ router.get("/", (req, res) => {
         SELECT
             p.*,
             u.nombre AS nombre_usuario,
+            rol.nombre_rol,
             c.codigo_contrato,
             tc.nombre_tipo_contrato AS nombre_contrato,
             r.nombre AS nombre_residente,
@@ -27,6 +28,7 @@ router.get("/", (req, res) => {
             e.moneda
         FROM pagos p
         LEFT JOIN usuarios u ON p.id_usuario = u.id_usuario
+        LEFT JOIN roles rol ON rol.id_rol = u.id_rol
         LEFT JOIN contratos_residentes c ON p.id_contrato = c.id_contrato
         LEFT JOIN tipos_contrato tc ON c.id_tipo_contrato = tc.id_tipo_contrato
         LEFT JOIN residentes r ON c.id_residente = r.id_residente

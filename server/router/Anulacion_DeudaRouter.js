@@ -938,6 +938,30 @@ router.post('/anular-por-correlativo', (req, res) => {
                 const continuarTrasExtras = () => {
                     const detalleMeses = pago.meses_pagados ? ` | Meses: ${pago.meses_pagados}` : '';
                     const motivoCompleto = `${motivo} | Correlativo: ${correlativoFinal} | Pago #${pago.id_pago}${detalleMeses}`;
+                    const reactivarCobroAsignadoDesdeCaja = (callbackReactivacion) => {
+                        db.query(`
+                            UPDATE cobros_asignados
+                            SET estado = 'activo',
+                                fecha_cobrado = NULL,
+                                id_pago = NULL,
+                                confirmado_en = NULL,
+                                id_usuario_confirmacion = NULL
+                            WHERE id_pago = ?
+                              AND estado = 'pagado'
+                              AND confirmado_en = 'caja'
+                        `, [pago.id_pago], (asignadoErr) => {
+                            if (asignadoErr) {
+                                if (String(asignadoErr?.code || '').toUpperCase() === 'ER_NO_SUCH_TABLE') {
+                                    console.warn('[anulacion] La tabla de cobros asignados todavía no existe; se continúa con la anulación.');
+                                    return callbackReactivacion();
+                                }
+                                return db.rollback(() => res.status(500).send({
+                                    message: `No se pudo reactivar el cobro asignado relacionado: ${asignadoErr.message}`
+                                }));
+                            }
+                            return callbackReactivacion();
+                        });
+                    };
 
                     registrarHistorialAnulacion({
                         pago,
@@ -968,7 +992,7 @@ router.post('/anular-por-correlativo', (req, res) => {
                                         }));
                                     }
 
-                                    db.commit((commitErr) => {
+                                    reactivarCobroAsignadoDesdeCaja(() => db.commit((commitErr) => {
                                         if (commitErr) {
                                             return db.rollback(() => res.status(500).send({ message: 'No se pudo confirmar la anulación.' }));
                                         }
@@ -999,7 +1023,7 @@ router.post('/anular-por-correlativo', (req, res) => {
                                             meses: pago.meses_pagados || '',
                                             detalle_cobro: pago.detalle_cobro || []
                                         });
-                                    });
+                                    }));
                                 }
                             );
                         }

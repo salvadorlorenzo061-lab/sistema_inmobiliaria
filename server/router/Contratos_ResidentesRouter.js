@@ -1158,6 +1158,42 @@ const asegurarCuotasPagadasPersistidas = ({ idContrato, codigoContrato, cuotasEs
     });
 };
 
+router.get('/buscar-para-pago', (req, res) => {
+    const criterio = String(req.query?.criterio || '').trim();
+    if (!criterio) {
+        return res.status(200).json([]);
+    }
+
+    const criterioNumerico = /^\d+$/.test(criterio) ? Number(criterio) : null;
+    const coincidencia = `%${criterio}%`;
+    db.query(
+        `
+            SELECT
+                c.id_contrato,
+                c.codigo_contrato,
+                c.id_residente,
+                r.nombre AS nombre_residente
+            FROM contratos_residentes c
+            INNER JOIN residentes r ON r.id_residente = c.id_residente
+            WHERE (? IS NOT NULL AND (c.id_contrato = ? OR c.id_residente = ?))
+               OR c.codigo_contrato LIKE ?
+               OR r.nombre LIKE ?
+               OR r.numero_identificacion LIKE ?
+               OR r.dpi LIKE ?
+            ORDER BY c.id_contrato DESC
+            LIMIT 30
+        `,
+        [criterioNumerico, criterioNumerico, criterioNumerico, coincidencia, coincidencia, coincidencia, coincidencia],
+        (err, rows) => {
+            if (err) {
+                console.error('Error buscando contratos para pago:', err.message);
+                return res.status(500).json({ message: 'No se pudieron buscar los contratos.' });
+            }
+            return res.status(200).json(rows || []);
+        }
+    );
+});
+
 // === 1. LISTAR CONTRATOS (CON JOINS) ===
 router.get("/", (req, res) => {
     ensureContratosFiniquitosTable((ensureErr) => {

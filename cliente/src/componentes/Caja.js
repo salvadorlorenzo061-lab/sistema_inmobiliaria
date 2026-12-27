@@ -352,6 +352,8 @@ const Caja = () => {
     const [montoServiciosSeleccionado, setMontoServiciosSeleccionado] = useState(0);
     const [montoCargosExtraSeleccionado, setMontoCargosExtraSeleccionado] = useState(0);
     const [showModalCobro, setShowModalCobro] = useState(false);
+    const [cobroAsignadoEnCaja, setCobroAsignadoEnCaja] = useState(null);
+    const [prefillCobroAsignadoPendiente, setPrefillCobroAsignadoPendiente] = useState(null);
     const [estadoCorrelativoUsuario, setEstadoCorrelativoUsuario] = useState(null);
     const [estadoCorrelativo, setEstadoCorrelativo] = useState(null);
     const [resumenServiciosIniciales, setResumenServiciosIniciales] = useState(null);
@@ -832,7 +834,11 @@ const Caja = () => {
 
                 if (candidato) {
                     await seleccionarResidente(candidato);
-                    await abrirModalCobroConDatosActualizados();
+                    if (String(prefill?.source || '') === 'cobro_asignado') {
+                        setPrefillCobroAsignadoPendiente(prefill);
+                    } else {
+                        await abrirModalCobroConDatosActualizados();
+                    }
                 }
             } catch (error) {
                 console.error('No se pudo aplicar prefill desde Cuenta Estado:', error);
@@ -910,6 +916,7 @@ const Caja = () => {
         setMontoServiciosSeleccionado(0);
         setMontoCargosExtraSeleccionado(0);
         setShowModalCobro(false);
+        setCobroAsignadoEnCaja(null);
         setEstadoCorrelativo(null);
         setResumenServiciosIniciales(null);
 
@@ -1218,6 +1225,16 @@ const Caja = () => {
             const esPrefillCargoExtra = String(prefillCajaActual?.source || '') === 'cobro_extraordinario'
                 && Number(prefillCajaActual?.id_contrato || 0) === Number(residenteActualizado.id_contrato || 0)
                 && Number(prefillCajaActual?.id_pago_extra || 0) > 0;
+            const esPrefillCobroAsignado = String(prefillCajaActual?.source || '') === 'cobro_asignado'
+                && Number(prefillCajaActual?.id_contrato || 0) === Number(residenteActualizado.id_contrato || 0)
+                && Number(prefillCajaActual?.id_cobro_asignado || 0) > 0;
+            const mesAsignadoMatch = String(prefillCajaActual?.fecha_aplicacion || '').match(/^(\d{4})-(0[1-9]|1[0-2])$/);
+            const mesAsignadoEtiqueta = mesAsignadoMatch
+                ? etiquetaMesDesdeFecha(new Date(Number(mesAsignadoMatch[1]), Number(mesAsignadoMatch[2]) - 1, 1))
+                : '';
+            const mesAsignadoPendiente = esPrefillCobroAsignado
+                ? meses.find((mes) => normalizarMesClave(mes) === normalizarMesClave(mesAsignadoEtiqueta))
+                : '';
             const mesEngancheVisible = String(mesEngancheApi || '').trim()
                 || (mesInicioPagosApi >= 1 && mesInicioPagosApi <= 12 && anioInicioPagosApi >= 1900
                     ? etiquetaMesDesdeFecha(new Date(anioInicioPagosApi, mesInicioPagosApi - 1, 1))
@@ -1229,7 +1246,9 @@ const Caja = () => {
                 || mesInicioPagosApi > 0
                 || Number(residenteActualizado?.enganche || 0) > 0
             ) && !esConvenioEngancheApi;
-            const mesesASeleccionar = (debePriorizarEnganche || esPrefillCargoExtra) ? [] : (meses.length > 0 ? [meses[0]] : []);
+            const mesesASeleccionar = esPrefillCobroAsignado
+                ? (mesAsignadoPendiente ? [mesAsignadoPendiente] : [])
+                : ((debePriorizarEnganche || esPrefillCargoExtra) ? [] : (meses.length > 0 ? [meses[0]] : []));
             setMesesSeleccionados(mesesASeleccionar);
             
             if (mesesASeleccionar.length) {
@@ -1258,9 +1277,14 @@ const Caja = () => {
             });
             const opciones = [...opcionCargoExtra, ...opcionEnganche, ...opcionesMeses];
             setOpcionesCuota(opciones.length ? opciones : [{ value: 'sin-cuotas', mes: '', label: 'Sin cuotas pendientes' }]);
-            setNumCuota(esPrefillCargoExtra ? 'cargo-extra' : (debePriorizarEnganche ? '0' : (opciones[0]?.value || '0')));
+            const valorCuotaAsignada = mesesASeleccionar.length
+                ? opcionesMeses.find((opcion) => opcion.mes === mesesASeleccionar[0])?.value
+                : '';
+            setNumCuota(esPrefillCobroAsignado
+                ? (valorCuotaAsignada || 'sin-cuotas')
+                : (esPrefillCargoExtra ? 'cargo-extra' : (debePriorizarEnganche ? '0' : (opciones[0]?.value || '0'))));
 
-            const primerMes = mesesASeleccionar[0] || meses[0] || '';
+            const primerMes = mesesASeleccionar[0] || (esPrefillCobroAsignado ? mesAsignadoEtiqueta : '') || meses[0] || '';
             // Los servicios y cargos también deben poder cobrarse cuando el terreno ya
             // no tiene meses pendientes. El endpoint acepta un mes de referencia para
             // los servicios mensuales y devuelve igualmente los cobros únicos/extra.
@@ -1278,7 +1302,9 @@ const Caja = () => {
                         && Number(prefillCaja?.id_contrato || 0) === Number(residenteActualizado.id_contrato || 0)
                         ? Number(prefillCaja?.id_pago_extra || 0)
                         : 0;
-                    const seleccionInicialServicios = idPagoExtraObjetivo > 0
+                    const seleccionInicialServicios = esPrefillCobroAsignado
+                        ? []
+                        : idPagoExtraObjetivo > 0
                         ? servicios
                             .filter((s) => Number(s?.id_pago_extra || 0) === idPagoExtraObjetivo)
                             .map((s) => s.id_servicio)
@@ -1365,6 +1391,32 @@ const Caja = () => {
         if (!datosDeuda) return;
 
         const actualizado = await obtenerDatosContratoActualizados(datosDeuda);
+        const prefill = obtenerPrefillCaja();
+        const esPrefillCobroAsignado = String(prefill?.source || '') === 'cobro_asignado'
+            && Number(prefill?.id_contrato || 0) === Number(actualizado?.id_contrato || 0)
+            && Number(prefill?.id_cobro_asignado || 0) > 0;
+        if (esPrefillCobroAsignado
+            && Number(actualizado?.enganche_pendiente || 0) > 0.009
+            && !esConvenioEnganche(actualizado)
+        ) {
+            mostrarToast('Caja debe cobrar primero el Enganche / Cuota 0 de este contrato. El cobro asignado sigue activo.', 'warning');
+            limpiarPrefillCaja();
+            setCobroAsignadoEnCaja(null);
+            return;
+        }
+        const mesAsignadoMatch = String(prefill?.fecha_aplicacion || '').match(/^(\d{4})-(0[1-9]|1[0-2])$/);
+        const mesAsignadoEtiqueta = mesAsignadoMatch
+            ? etiquetaMesDesdeFecha(new Date(Number(mesAsignadoMatch[1]), Number(mesAsignadoMatch[2]) - 1, 1))
+            : '';
+        const mesAsignadoPendiente = esPrefillCobroAsignado
+            ? (mesesPendientes || []).find((mes) => normalizarMesClave(mes) === normalizarMesClave(mesAsignadoEtiqueta))
+            : '';
+        if (esPrefillCobroAsignado && !mesAsignadoPendiente) {
+            mostrarToast(`El mes ${prefill.fecha_aplicacion} no está pendiente en este contrato. El cobro asignado sigue activo; revise su mes antes de cobrar.`, 'warning');
+            limpiarPrefillCaja();
+            setCobroAsignadoEnCaja(null);
+            return;
+        }
         const seleccionBase = Array.isArray(mesesSeleccionados) && mesesSeleccionados.length
             ? mesesSeleccionados
             : ((Array.isArray(mesesPendientes) && mesesPendientes.length)
@@ -1388,7 +1440,6 @@ const Caja = () => {
             engancheActualizado
         );
 
-        const prefill = obtenerPrefillCaja();
         if (prefill
             && Number(prefill?.id_contrato || 0) === Number(actualizado?.id_contrato || 0)
         ) {
@@ -1398,7 +1449,9 @@ const Caja = () => {
                 return cuotaObjetivo > 0 && cuotaReal === cuotaObjetivo;
             });
 
-            const seleccionPrefill = mesObjetivo ? [mesObjetivo] : seleccionBase;
+            const seleccionPrefill = esPrefillCobroAsignado
+                ? [mesAsignadoPendiente]
+                : (mesObjetivo ? [mesObjetivo] : seleccionBase);
             const abonoCapitalPrefill = String(prefill?.tipo || '').toLowerCase() === 'liquidacion'
                 ? Math.max(Number(prefill?.monto_capital || 0), 0)
                 : 0;
@@ -1407,27 +1460,51 @@ const Caja = () => {
                 setMesesSeleccionados(seleccionPrefill);
                 setMesPagado(seleccionPrefill[0]);
                 setNumCuota(getValorCuotaMes(seleccionPrefill[0], obtenerNumeroCuotaRealMesVista(seleccionPrefill[0]), engancheActualizado));
+            } else if (esPrefillCobroAsignado) {
+                setMesesSeleccionados([]);
+                setMesPagado('');
+                setNumCuota('sin-cuotas');
             }
 
+            const serviciosPrefill = esPrefillCobroAsignado ? [] : serviciosSeleccionados;
+            if (esPrefillCobroAsignado) setServiciosSeleccionados([]);
             if (abonoCapitalPrefill > 0) {
                 setMontoEngancheSeleccionado(abonoCapitalPrefill);
             }
 
             recalcularTotalesCobro(
                 seleccionPrefill,
-                serviciosSeleccionados,
+                serviciosPrefill,
                 actualizado,
                 serviciosContrato,
                 abonoCapitalPrefill,
                 engancheActualizado
             );
 
-            mostrarToast('Prefill aplicado desde Cuenta Estado. Verifica y confirma el cobro.', 'info');
+            if (esPrefillCobroAsignado) {
+                setCobroAsignadoEnCaja(prefill);
+                mostrarToast(`Cobro asignado #${prefill.id_cobro_asignado} cargado por ${Number(prefill.monto_asignado || 0).toFixed(2)}. Verifica el importe y confirma en Caja.`, 'info');
+            } else {
+                mostrarToast('Prefill aplicado desde Cuenta Estado. Verifica y confirma el cobro.', 'info');
+            }
             limpiarPrefillCaja();
         }
 
         setShowModalCobro(true);
     };
+
+    useEffect(() => {
+        if (!prefillCobroAsignadoPendiente
+            || Number(datosDeuda?.id_contrato || 0) !== Number(prefillCobroAsignadoPendiente.id_contrato || 0)
+        ) {
+            return;
+        }
+
+        setPrefillCobroAsignadoPendiente(null);
+        abrirModalCobroConDatosActualizados();
+        // Abrir una sola vez cuando la carga del contrato y sus cuotas ya terminó.
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [prefillCobroAsignadoPendiente, datosDeuda?.id_contrato, mesesPendientes]);
 
     const actualizarMontoParaSeleccion = (seleccionados) => {
         recalcularTotalesCobro(seleccionados, serviciosSeleccionados, datosDeuda);
@@ -1661,6 +1738,7 @@ const Caja = () => {
         const payload = {
             id_residente: idResidenteActivo,
             id_contrato: datosDeuda.id_contrato,
+            id_cobro_asignado: Number(cobroAsignadoEnCaja?.id_cobro_asignado || 0) || null,
             id_tipo_contrato: datosDeuda.id_tipo_contrato || 1, 
             id_usuario: obtenerUsuarioActivo(), 
             rol_cobro: esUsuarioJuridico ? 'juridico' : (esUsuarioGestorCobros ? 'gestor_cobros' : ''),
@@ -1690,7 +1768,18 @@ const Caja = () => {
             const response = await axios.post(`${API_BASE_URL}/api/caja/procesar-pago`, payload);
             
             if (response?.data?.success) {
-                mostrarToast("¡Cobro realizado con éxito! Generando recibo...", "success");
+                const asignacionNoConfirmada = Number(payload.id_cobro_asignado || 0) > 0
+                    && !response?.data?.cobro_asignado_confirmado;
+                mostrarToast(
+                    asignacionNoConfirmada
+                        ? 'Recibo registrado. El cobro asignado sigue activo: verifique mes y monto.'
+                        : '¡Cobro realizado con éxito! Generando recibo...',
+                    asignacionNoConfirmada ? 'warning' : 'success'
+                );
+                if (Number(payload.id_cobro_asignado || 0) > 0) {
+                    setCobroAsignadoEnCaja(null);
+                    limpiarPrefillCaja();
+                }
                 const empresaPdf = {
                     ...(response.data?.empresa || {}),
                     logo_empresa: datosDeuda?.logo_empresa_pdf || response.data?.empresa?.logo_empresa || response.data?.empresa?.logo || null,
@@ -2439,6 +2528,15 @@ const Caja = () => {
                             </div>
                         </div>
                         <hr />
+                        {cobroAsignadoEnCaja
+                            && Number(cobroAsignadoEnCaja.id_contrato || 0) === Number(datosDeuda.id_contrato || 0)
+                            && (
+                                <div className="alert alert-warning fw-bold">
+                                    Cobro asignado #{cobroAsignadoEnCaja.id_cobro_asignado} · Mes {cobroAsignadoEnCaja.fecha_aplicacion}
+                                    · Monto asignado Q{Number(cobroAsignadoEnCaja.monto_asignado || 0).toFixed(2)}.
+                                    Se marcará pagado solo si el recibo coincide con ese mes y monto.
+                                </div>
+                            )}
                         {financiamientoSolvente && (
                             <div className="alert alert-success text-center fw-bold mb-3">
                                 ✅ FINANCIAMIENTO SOLVENTE. La cuota financiada se encuentra en cero y el contrato puede generar finiquito.
@@ -2478,7 +2576,11 @@ const Caja = () => {
                         <div className="modal-content shadow-lg">
                             <div className="modal-header bg-success text-white">
                                 <h5 className="modal-title fw-bold">💳 Generar Cobro — {datosDeuda.nombre}</h5>
-                                <button type="button" className="btn-close btn-close-white" onClick={() => setShowModalCobro(false)}></button>
+                                <button type="button" className="btn-close btn-close-white" onClick={() => {
+                                    setShowModalCobro(false);
+                                    setCobroAsignadoEnCaja(null);
+                                    limpiarPrefillCaja();
+                                }}></button>
                             </div>
 
                             <div className="modal-body">
@@ -3059,7 +3161,11 @@ const Caja = () => {
                             </div>
 
                             <div className="modal-footer">
-                                <button className="btn btn-secondary" onClick={() => setShowModalCobro(false)}>Cancelar</button>
+                                <button className="btn btn-secondary" onClick={() => {
+                                    setShowModalCobro(false);
+                                    setCobroAsignadoEnCaja(null);
+                                    limpiarPrefillCaja();
+                                }}>Cancelar</button>
                                 <button type="submit" form="formCobro" className="btn btn-success fw-bold px-4">
                                     ✅ Procesar Cobro y Descargar PDF
                                 </button>
