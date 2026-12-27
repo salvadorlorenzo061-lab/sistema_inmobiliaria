@@ -312,19 +312,13 @@ function CobrosAsignados() {
     });
   }, [cobros, busqueda, filtroEstado]);
 
-  const conteos = useMemo(() => ESTADOS.reduce((resultado, estado) => {
-    resultado[estado] = cobros.filter((item) => String(item.estado || 'activo').toLowerCase() === estado).length;
-    return resultado;
-  }, {}), [cobros]);
-
   const { paginatedItems, totalPages, startIndex, endIndex } = getPaginatedData(cobrosFiltrados, currentPage, itemsPerPage);
 
   return (
-    <div className="container-fluid mt-4">
+    <div className="container-fluid cobros-asignados-page mt-4">
       <div className="row align-items-center bg-light p-3 rounded mb-3">
         <div className="col-lg-4">
           <h4 className="m-0 fw-bold">COBROS ASIGNADOS</h4>
-          <small className="text-muted">Asigne cobros y confirme el pago desde Caja o manualmente.</small>
         </div>
         <div className="col-lg-5 my-2 my-lg-0">
           <input
@@ -344,20 +338,6 @@ function CobrosAsignados() {
             + ASIGNAR COBRO
           </button>
         </div>
-      </div>
-
-      <div className="row g-2 mb-3">
-        {ESTADOS.map((estado) => (
-          <div className="col-6 col-md-3" key={estado}>
-            <div className="border rounded p-2 bg-white">
-              <div className="text-muted small">{estado.toUpperCase()}</div>
-              <strong>{conteos[estado] || 0}</strong>
-            </div>
-            <div className="alert alert-info py-2">
-              Los cambios de estado de esta asignación no anulan facturas ni modifican el saldo del contrato. Para pagos contabilizados, use Caja.
-            </div>
-          </div>
-        ))}
       </div>
 
       <div className="d-flex justify-content-end mb-2">
