@@ -279,17 +279,25 @@ function PagosExtraordinarios() {
     setMensajeBusquedaResidente('');
   };
 
-  const listaFiltrada = extrasList.filter(e => (e.concepto || '').toLowerCase().includes(busqueda.toLowerCase()));
-  const resumenResidentesConExtra = Object.values(
-    extrasList.reduce((acc, item) => {
-      const key = item.nombre_residente || `Contrato #${item.id_contrato}`;
-      if (!acc[key]) {
-        acc[key] = { nombre: key, cantidad: 0 };
-      }
-      acc[key].cantidad += 1;
-      return acc;
-    }, {})
-  );
+  const criterioBusqueda = busqueda.trim().toLowerCase();
+  const listaFiltrada = extrasList.filter((item) => [
+    item.concepto,
+    item.nombre_residente,
+    item.codigo_contrato,
+    item.id_contrato,
+    item.id_pago_extra
+  ].some((valor) => String(valor || '').toLowerCase().includes(criterioBusqueda)));
+
+  const ejecutarAccion = (item, event) => {
+    const accion = event.target.value;
+    event.target.value = '';
+
+    if (accion === 'editar') abrirEditar(item);
+    if (accion === 'cobrar') cobrarEnCaja(item);
+    if (accion === 'anular') cambiarEstadoCobro(item, 'anulado', '¿Anular/Revertir este cobro extraordinario?');
+    if (accion === 'anular-factura') window.location.href = '/anulacion_deuda';
+    if (accion === 'reactivar') cambiarEstadoCobro(item, 'pendiente', '¿Reactivar este cobro extraordinario?');
+  };
 
   const handleBusquedaChange = (e) => {
     setBusqueda(e.target.value);
@@ -304,7 +312,7 @@ function PagosExtraordinarios() {
       <div className="row align-items-center bg-light p-3 rounded">
         <div className="col-md-4"><h4 className="m-0 fw-bold">COBROS EXTRAORDINARIOS</h4></div>
         <div className="col-md-5">
-          <input type="text" className="form-control" placeholder="Buscar concepto de pago..." onChange={handleBusquedaChange} />
+          <input type="text" className="form-control" placeholder="Buscar contrato, concepto o cliente..." onChange={handleBusquedaChange} />
         </div>
         <div className="col-md-3 text-end">
           <button className="btn btn-danger fw-bold w-100" onClick={() => { limpiar(); setShowModal(true); }}>➕ CARGO EXTRAORDINARIO</button>
@@ -312,94 +320,73 @@ function PagosExtraordinarios() {
       </div>
       </div>
 
-      <div className="card mb-3 shadow-sm border-info">
-        <div className="card-header bg-info text-white fw-bold">👥 Clientes con cobro extra cargado</div>
-        <div className="card-body py-2">
-          {resumenResidentesConExtra.length ? (
-            <div className="d-flex flex-wrap gap-2">
-              {resumenResidentesConExtra.map((r, idx) => (
-                <span key={`${r.nombre}-${idx}`} className="badge bg-secondary p-2">
-                  {r.nombre} ({r.cantidad})
-                </span>
-              ))}
-            </div>
-          ) : (
-            <small className="text-muted">Aún no hay cobros extraordinarios cargados.</small>
-          )}
-        </div>
-      </div>
-
-      <table className="table table-bordered table-striped shadow-sm">
-        <thead className="table-danger border-danger">
-          <tr><th>ID</th><th>CONTRATO</th><th>CONCEPTO DE COBRO</th><th>MONTO EXTRA</th><th>ESTADO</th><th>ACCIONES</th></tr>
-        </thead>
-        <tbody>
-          {extrasPaginadas.length ? extrasPaginadas.map(val => (
-            <tr key={val.id_pago_extra}>
-              <th>#{val.id_pago_extra}</th>
-              <td>
-                {val.codigo_contrato || `Contrato #${val.id_contrato}`}
-                <br />
-                <small className="text-muted">{val.nombre_residente || 'Cliente no disponible'}</small>
-              </td>
-              <td className="fw-bold">{val.concepto}</td>
-              <td className="text-danger fw-bold">Q {parseFloat(val.monto).toFixed(2)}</td>
-              <td>
-                <span className={`badge bg-${
-                  (val.estado || 'pendiente') === 'pagado'
-                    ? 'success'
-                    : (val.estado || 'pendiente') === 'anulado'
-                      ? 'secondary'
-                      : 'warning'
-                }`}>
-                  {(val.estado || 'PENDIENTE').toUpperCase()}
-                </span>
-              </td>
-              <td>
-                <button className="btn btn-sm btn-warning fw-bold m-1" onClick={() => abrirEditar(val)}>EDITAR</button>
-                {(val.estado || 'pendiente') !== 'pagado' && (val.estado || 'pendiente') !== 'anulado' && (
-                  <button
-                    className="btn btn-sm btn-success fw-bold m-1"
-                    onClick={() => cobrarEnCaja(val)}
-                  >
-                    COBRAR EN CAJA
-                  </button>
-                )}
-                {(val.estado || 'pendiente') === 'pendiente' && (
-                  <button
-                    className="btn btn-sm btn-dark fw-bold m-1"
-                    onClick={() => cambiarEstadoCobro(val, 'anulado', '¿Anular/Revertir este cobro extraordinario?')}
-                  >
-                    ANULAR COBRO
-                  </button>
-                )}
-                {(val.estado || 'pendiente') === 'pagado' && (
-                  <button
-                    className="btn btn-sm btn-outline-dark fw-bold m-1"
-                    onClick={() => { window.location.href = '/anulacion_deuda'; }}
-                  >
-                    ANULAR FACTURA
-                  </button>
-                )}
-                {(val.estado || 'pendiente') === 'anulado' && (
-                  <button
-                    className="btn btn-sm btn-secondary fw-bold m-1"
-                    onClick={() => cambiarEstadoCobro(val, 'pendiente', '¿Reactivar este cobro extraordinario?')}
-                  >
-                    REACTIVAR
-                  </button>
-                )}
-              </td>
-            </tr>
-          )) : (
+      <div className="table-responsive">
+        <table className="table table-bordered table-striped shadow-sm align-middle" style={{ minWidth: '1000px' }}>
+          <thead className="table-danger border-danger">
             <tr>
-              <td colSpan="6" className="text-center text-muted py-3">
-                No hay cobros extraordinarios registrados. Usa el botón "CARGO EXTRAORDINARIO" para crear uno.
-              </td>
+              <th>ID</th>
+              <th>CONTRATO</th>
+              <th>CONCEPTO DE COBRO</th>
+              <th>CLIENTE</th>
+              <th>MONTO EXTRA</th>
+              <th>ESTADO</th>
+              <th>ACCIONES</th>
             </tr>
-          )}
-        </tbody>
-      </table>
+          </thead>
+          <tbody>
+            {extrasPaginadas.length ? extrasPaginadas.map(val => (
+              <tr key={val.id_pago_extra}>
+                <th>#{val.id_pago_extra}</th>
+                <td>{val.codigo_contrato || `Contrato #${val.id_contrato}`}</td>
+                <td className="fw-bold">{val.concepto}</td>
+                <td>{val.nombre_residente || 'Cliente no disponible'}</td>
+                <td className="text-danger fw-bold">Q {parseFloat(val.monto).toFixed(2)}</td>
+                <td>
+                  <span className={`badge bg-${
+                    (val.estado || 'pendiente') === 'pagado'
+                      ? 'success'
+                      : (val.estado || 'pendiente') === 'anulado'
+                        ? 'secondary'
+                        : 'warning'
+                  }`}>
+                    {(val.estado || 'PENDIENTE').toUpperCase()}
+                  </span>
+                </td>
+                <td>
+                  <select
+                    className="form-select form-select-sm"
+                    defaultValue=""
+                    aria-label={`Acciones para cobro extraordinario ${val.id_pago_extra}`}
+                    onChange={(event) => ejecutarAccion(val, event)}
+                    style={{ minWidth: '170px' }}
+                  >
+                    <option value="" disabled>Seleccionar acción...</option>
+                    <option value="editar">Editar</option>
+                    {(val.estado || 'pendiente') !== 'pagado' && (val.estado || 'pendiente') !== 'anulado' && (
+                      <option value="cobrar">Cobrar en Caja</option>
+                    )}
+                    {(val.estado || 'pendiente') === 'pendiente' && (
+                      <option value="anular">Anular cobro</option>
+                    )}
+                    {(val.estado || 'pendiente') === 'pagado' && (
+                      <option value="anular-factura">Anular factura</option>
+                    )}
+                    {(val.estado || 'pendiente') === 'anulado' && (
+                      <option value="reactivar">Reactivar</option>
+                    )}
+                  </select>
+                </td>
+              </tr>
+            )) : (
+              <tr>
+                <td colSpan="7" className="text-center text-muted py-3">
+                  No hay cobros extraordinarios registrados. Usa el botón "CARGO EXTRAORDINARIO" para crear uno.
+                </td>
+              </tr>
+            )}
+          </tbody>
+        </table>
+      </div>
 
       <PaginationControls
         currentPage={currentPage}
